@@ -100,6 +100,7 @@ from services import (
     parse_manual_lyrics,
 )
 from ui_theme import BROADCAST_QSS, ColorButton, PreviewCanvas
+from updater import APP_VERSION, UpdateDialog, UpdateManager, launch_installer_and_prepare_quit
 
 SAMPLE_ID_EN = {
     "visible": True,
@@ -753,7 +754,7 @@ def _make_card(title: str = "") -> tuple[QFrame, QVBoxLayout]:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("AutoLyric & Translate — Live Lyrics & Live Translation")
+        self.setWindowTitle(f"AutoLyric & Translate v{APP_VERSION} — Live Lyrics & Live Translation")
         self.resize(1240, 830)
         self.setMinimumSize(980, 680)
 
@@ -883,6 +884,7 @@ class MainWindow(QMainWindow):
         self.vu_timer = QTimer(self)
         self.vu_timer.timeout.connect(self._update_vu)
         self.vu_timer.start(60)
+        self._init_updater()
 
         if self._offline_mode:
             self.bus.log_msg.emit("[Offline] Mode Offline aktif dari pengaturan tersimpan.")
@@ -1574,6 +1576,9 @@ class MainWindow(QMainWindow):
         self.btn_home_shortcut.setMinimumHeight(38)
         row_foot.addWidget(self.btn_home_style)
         row_foot.addWidget(self.btn_home_shortcut)
+        self.btn_home_update = QPushButton(f"Cek Update (v{APP_VERSION})")
+        self.btn_home_update.setMinimumHeight(38)
+        row_foot.addWidget(self.btn_home_update)
         row_foot.addStretch()
         lay.addLayout(row_foot)
 
@@ -1632,6 +1637,9 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.nav_style)
         tb.addStretch()
         tb.addWidget(self.lbl_status_pill)
+        self.btn_update = QPushButton("Cek Update")
+        self.btn_update.setToolTip(f"Versi terinstal: v{APP_VERSION}. Klik untuk cek rilis baru di GitHub.")
+        tb.addWidget(self.btn_update)
         tb.addWidget(self.btn_shortcut)
         tb.addWidget(self.btn_clear)
         lay.addWidget(topbar)
@@ -2268,6 +2276,8 @@ class MainWindow(QMainWindow):
         self.btn_open_trans.clicked.connect(lambda: self._open_workspace(1))
         self.btn_home_style.clicked.connect(lambda: self._open_workspace(2))
         self.btn_home_shortcut.clicked.connect(self._open_shortcut_dialog)
+        self.btn_home_update.clicked.connect(lambda: self._check_updates(manual=True))
+        self.btn_update.clicked.connect(lambda: self._check_updates(manual=True))
         self.btn_back_home.clicked.connect(self._go_home)
 
         self.nav_music.clicked.connect(lambda: self._switch_tab(0))
@@ -3049,6 +3059,87 @@ class MainWindow(QMainWindow):
     def _clear_history(self):
         self._history_cache.clear()
         self.lst_history.clear()
+
+    # ------------------------------------------------------------------
+    # Auto-Update GitHub Releases
+    # ------------------------------------------------------------------
+    def _init_updater(self):
+        self._pending_update: dict | None = None
+        self.updater = UpdateManager(self)
+        self.updater.check_finished.connect(self._on_update_checked)
+        QTimer.singleShot(3500, self._auto_check_update)
+
+    def _auto_check_update(self):
+        if self._offline_mode:
+            self.bus.log_msg.emit("[Update] Auto-cek dilewati (Mode Offline aktif).")
+            return
+        self.updater.check_async(manual=False)
+
+    def _check_updates(self, manual: bool = False):
+        if self._pending_update is not None and manual:
+            self._open_update_dialog(self._pending_update)
+            return
+        if manual:
+            self.btn_home_update.setText("Mengecek update...")
+            self.btn_update.setText("Cek...")
+            self.btn_home_update.setEnabled(False)
+            self.btn_update.setEnabled(False)
+        self.updater.check_async(manual=manual)
+
+    def _on_update_checked(self, info: dict | None, err: str, manual: bool):
+        self.btn_home_update.setEnabled(True)
+        self.btn_update.setEnabled(True)
+        if err or info is None:
+            self.btn_home_update.setText(f"Cek Update (v{APP_VERSION})")
+            self.btn_update.setText("Cek Update")
+            self.bus.log_msg.emit(f"[Update] {err or 'Tidak dapat memeriksa rilis.'}")
+            if manual:
+                QMessageBox.information(self, "Cek Update", err or "Tidak dapat memeriksa rilis GitHub.")
+            return
+
+        if info.get("is_newer"):
+            self._pending_update = info
+            tag = info.get("tag", "")
+            badge_style = (
+                "background-color:#0284c7;border:1px solid #38bdf8;"
+                "color:#ffffff;font-weight:700;"
+            )
+            self.btn_home_update.setText(f"Update Tersedia: {tag}  ↑")
+            self.btn_home_update.setStyleSheet(badge_style)
+            self.btn_update.setText(f"Update {tag}!")
+            self.btn_update.setStyleSheet(badge_style)
+            self.btn_update.setToolTip(f"Rilis baru {tag} siap diunduh dan dipasang.")
+            self.bus.log_msg.emit(f"[Update] Versi baru tersedia: {tag} (saat ini v{APP_VERSION}).")
+            self._open_update_dialog(info)
+        else:
+            self._pending_update = None
+            self.btn_home_update.setText(f"Cek Update (v{APP_VERSION})")
+            self.btn_home_update.setStyleSheet("")
+            self.btn_update.setText("Cek Update")
+            self.btn_update.setStyleSheet("")
+            self.bus.log_msg.emit(f"[Update] Sudah menggunakan versi terbaru (v{APP_VERSION}).")
+            if manual:
+                QMessageBox.information(
+                    self,
+                    "Cek Update",
+                    f"Aplikasi sudah menggunakan versi terbaru (v{APP_VERSION}).",
+                )
+
+    def _open_update_dialog(self, info: dict):
+        dlg = UpdateDialog(info, parent=self)
+        dlg.install_ready.connect(self._apply_update_and_quit)
+        dlg.exec()
+
+    def _apply_update_and_quit(self, installer_path: str):
+        ok, msg = launch_installer_and_prepare_quit(installer_path)
+        if not ok:
+            QMessageBox.warning(self, "Gagal Memasang Update", msg)
+            return
+        self.bus.log_msg.emit(f"[Update] {msg} Aplikasi akan ditutup sementara.")
+        self.close()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            QTimer.singleShot(150, app_inst.quit)
 
     def closeEvent(self, event):
         self._global_hotkeys.stop()

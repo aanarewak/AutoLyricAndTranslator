@@ -33,3 +33,7 @@ config.json
 Thumbs.db
 .vscode/
 .idea/
+
+*.bak
+*.bak_*
+*.bak.*
