@@ -49,7 +49,7 @@ Name: "{autodesktop}\{#DisplayName}"; Filename: "{app}\{#AppName}.exe"; Tasks: d
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Event Broadcast Studio WS (8765)"""; Flags: runhidden waituntilterminated; Tasks: fwrule
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate WS (8765)"""; Flags: runhidden waituntilterminated; Tasks: fwrule
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""AutoLyric Translate WS (8765)"" dir=in action=allow protocol=TCP localport=8765 profile=any"; Flags: runhidden waituntilterminated; Tasks: fwrule
-Filename: "{app}\{#AppName}.exe"; Description: "{cm:LaunchProgram,{#DisplayName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppName}.exe"; Description: "Jalankan AutoLyric && Translate"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate WS (8765)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"
