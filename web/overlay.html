@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Live Lyric & Translate Overlay</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100vw;
+    height: 100vh;
+    background: transparent !important;
+    overflow: hidden;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    padding: 0 calc(56 * 100vh / 1080);
+    pointer-events: none;
+  }
+  #card {
+    position: relative;
+    text-align: center;
+    opacity: 0;
+    will-change: opacity, transform;
+  }
+  #card.anim-fade-slide { transform: translateY(calc(18 * 100vh / 1080)); }
+  #card.anim-pop       { transform: scale(0.92); }
+  #card.anim-fade      { transform: none; }
+  #card.anim-cut       { transform: none; transition: none !important; }
+
+  #card.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  #badge {
+    position: absolute;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    max-width: calc(100vw - 112 * 100vh / 1080);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-radius: 999px;
+    box-shadow: 0 calc(4 * 100vh / 1080) calc(14 * 100vh / 1080) rgba(0, 0, 0, 0.35);
+    display: none;
+    unicode-bidi: plaintext;
+  }
+  #badge.show { display: inline-block; }
+
+  #primary, #secondary {
+    paint-order: stroke fill;
+    unicode-bidi: plaintext;
+    overflow-wrap: break-word;
+    white-space: pre-wrap;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    padding: 0 calc(4 * 100vh / 1080);
+  }
+  #primary { line-height: 1.24; }
+  #primary:empty { display: none; }
+  #secondary { line-height: 1.28; font-weight: 400; }
+  #secondary:empty { display: none; }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <div id="card" class="anim-fade-slide">
+      <div id="badge" dir="auto"></div>
+      <div id="primary" dir="auto"></div>
+      <div id="secondary" dir="auto"></div>
+    </div>
+  </div>
+  <script>
+    const stage = document.getElementById("stage");
+    const card = document.getElementById("card");
+    const badge = document.getElementById("badge");
+    const primary = document.getElementById("primary");
+    const secondary = document.getElementById("secondary");
+
+    const RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+    const VALID_ANIMS = new Set(["fade-slide", "fade", "pop", "cut"]);
+
+    let currentStyle = {};
+    let currentState = { visible: false };
+    let activeWs = null;
+    let reconnectTimer = null;
+    let pingTimer = null;
+
+    function hexToRgba(hex, alphaPct) {
+      let c = (hex || "#000000").replace("#", "").trim();
+      if (c.length === 3) c = c.split("").map(x => x + x).join("");
+      if (c.length !== 6) c = "000000";
+      const r = parseInt(c.slice(0, 2), 16) || 0;
+      const g = parseInt(c.slice(2, 4), 16) || 0;
+      const b = parseInt(c.slice(4, 6), 16) || 0;
+      const a = Math.max(0, Math.min(100, Number(alphaPct ?? 100))) / 100;
+      return `rgba(${r}, ${g}, ${b}, ${a})`;
+    }
+
+    function px(val) {
+      return `calc(${Number(val) || 0} * 100vh / 1080)`;
+    }
+
+    function applyStyle(st) {
+      currentStyle = st || {};
+      const fam = currentStyle.font_family || "Segoe UI";
+      const fallbacks = `"${fam}", "Tahoma", "Noto Sans Arabic", Arial, sans-serif`;
+      card.style.fontFamily = fallbacks;
+
+      // Alignment & Position
+      const vert = currentStyle.vert_pos || "bottom";
+      const align = currentStyle.text_align || "center";
+      const marginV = Number(currentStyle.margin_v ?? 68);
+      const showBadge = Boolean(currentStyle.show_badge ?? true);
+      const badgeSize = Number(currentStyle.badge_font_size ?? 24);
+      const badgeH = badgeSize * 1.55;
+      const extraTop = (vert === "top" && showBadge) ? (badgeH + 10) : 0;
+
+      stage.style.alignItems = vert === "top" ? "flex-start" : (vert === "center" ? "center" : "flex-end");
+      stage.style.justifyContent = align === "left" ? "flex-start" : (align === "right" ? "flex-end" : "center");
+      stage.style.paddingTop = vert === "top" ? px(marginV + extraTop) : px(12);
+      stage.style.paddingBottom = vert === "bottom" ? px(marginV) : px(12);
+
+      // Card container
+      const padY = Number(currentStyle.pad_y ?? 24);
+      const padX = Number(currentStyle.pad_x ?? 44);
+      const maxWPct = Math.max(30, Math.min(100, Number(currentStyle.max_width_pct ?? 86)));
+      card.style.maxWidth = `${maxWPct}%`;
+      card.style.padding = `${px(padY)} ${px(padX)}`;
+      card.style.borderRadius = px(currentStyle.border_radius ?? 20);
+      card.style.textAlign = align;
+
+      if (currentStyle.box_enabled ?? true) {
+        card.style.background = hexToRgba(currentStyle.box_bg_color || "#0a0e18", currentStyle.box_opacity ?? 84);
+        const bw = Number(currentStyle.border_width ?? 2);
+        const bo = Number(currentStyle.border_opacity ?? 18);
+        card.style.border = (bw > 0 && bo > 0)
+          ? `${px(bw)} solid ${hexToRgba(currentStyle.border_color || "#ffffff", bo)}`
+          : "none";
+        card.style.boxShadow = `0 ${px(10)} ${px(32)} rgba(0, 0, 0, 0.40)`;
+      } else {
+        card.style.background = "transparent";
+        card.style.border = "none";
+        card.style.boxShadow = "none";
+      }
+
+      // Animation
+      const rawAnim = String(currentStyle.anim_type || "fade-slide");
+      const anim = VALID_ANIMS.has(rawAnim) ? rawAnim : "fade-slide";
+      const animMs = Math.max(0, Number(currentStyle.anim_ms ?? 220));
+      card.classList.remove("anim-fade-slide", "anim-fade", "anim-pop", "anim-cut");
+      card.classList.add(`anim-${anim}`);
+      card.style.transition = anim === "cut" ? "none" : `opacity ${animMs}ms ease, transform ${animMs}ms ease`;
+
+      // Typography & line clamp (disamakan dengan config.py & outputs.py)
+      const sw = Number(currentStyle.stroke_width ?? 0);
+      const sCol = currentStyle.stroke_color || "#000000";
+      const shadow = (currentStyle.text_shadow ?? true)
+        ? `${px(2.5)} ${px(3.5)} ${px(7)} rgba(0, 0, 0, 0.78)`
+        : "none";
+
+      primary.style.fontSize = px(currentStyle.primary_font_size ?? 54);
+      primary.style.fontWeight = (currentStyle.primary_bold ?? true) ? "700" : "400";
+      primary.style.color = currentStyle.primary_color || "#ffffff";
+      primary.style.webkitTextStroke = sw > 0 ? `${px(sw)} ${sCol}` : "0px transparent";
+      primary.style.textShadow = shadow;
+      primary.style.webkitLineClamp = String(Math.max(1, Math.min(10, Number(currentStyle.primary_max_lines ?? 3))));
+
+      secondary.style.fontSize = px(currentStyle.secondary_font_size ?? 34);
+      secondary.style.fontStyle = (currentStyle.secondary_italic ?? false) ? "italic" : "normal";
+      secondary.style.color = currentStyle.secondary_color || "#cbd5e1";
+      secondary.style.webkitTextStroke = sw > 0 ? `${px(Math.max(0.5, sw * 0.75))} ${sCol}` : "0px transparent";
+      secondary.style.textShadow = shadow;
+      secondary.style.webkitLineClamp = String(Math.max(1, Math.min(10, Number(currentStyle.secondary_max_lines ?? 2))));
+
+      // Badge dengan tinggi terkunci persis badgeSize * 1.55 agar cocok dengan render NDI
+      const overlap = Math.min(12, Math.max(0, padY - 2));
+      badge.style.fontSize = px(badgeSize);
+      badge.style.height = px(badgeH);
+      badge.style.lineHeight = px(badgeH);
+      badge.style.padding = `0 ${px(16)}`;
+      badge.style.background = currentStyle.badge_bg_color || "#0ea5e9";
+      badge.style.color = currentStyle.badge_text_color || "#ffffff";
+      badge.style.top = px(-(badgeH - overlap));
+      badge.style.left = "";
+      badge.style.right = "";
+      badge.style.transform = "";
+      const bPos = currentStyle.badge_pos || "left";
+      if (bPos === "center") {
+        badge.style.left = "50%";
+        badge.style.transform = "translateX(-50%)";
+      } else if (bPos === "right") {
+        badge.style.right = px(18);
+      } else {
+        badge.style.left = px(18);
+      }
+
+      applyState(currentState);
+    }
+
+    function applyState(st) {
+      currentState = st || { visible: false };
+      if (!currentState.visible || (!currentState.primary && !currentState.secondary)) {
+        card.classList.remove("visible");
+        return;
+      }
+      const pTxt = currentState.primary || "";
+      const sTxt = currentState.secondary || "";
+      const bTxt = currentState.badge || "";
+
+      const isRtlP = Boolean(currentState.is_rtl_primary) || RTL_RE.test(pTxt);
+      const isRtlS = Boolean(currentState.is_rtl_secondary) || RTL_RE.test(sTxt);
+      const isRtlB = RTL_RE.test(bTxt);
+
+      primary.dir = isRtlP ? "rtl" : "ltr";
+      primary.style.lineHeight = isRtlP ? "1.46" : "1.24";
+      primary.textContent = pTxt;
+
+      secondary.dir = isRtlS ? "rtl" : "ltr";
+      secondary.style.lineHeight = isRtlS ? "1.48" : "1.28";
+      secondary.style.marginTop = (pTxt && sTxt) ? px(currentStyle.line_gap ?? 10) : "0px";
+      secondary.textContent = sTxt;
+
+      const showBadge = Boolean(currentStyle.show_badge ?? true) && Boolean(bTxt);
+      if (showBadge) {
+        badge.dir = isRtlB ? "rtl" : "ltr";
+        badge.textContent = bTxt;
+        badge.classList.add("show");
+      } else {
+        badge.classList.remove("show");
+      }
+      card.classList.add("visible");
+    }
+
+    function clearTimers() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, 1500);
+    }
+
+    function connect() {
+      if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      clearTimers();
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      activeWs = ws;
+
+      ws.onopen = () => {
+        if (activeWs !== ws) return;
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send("ping"); } catch (_) {}
+          }
+        }, 20000);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "sync") {
+            applyStyle(msg.style || {});
+            applyState(msg.state || {});
+          } else if (msg.type === "style") {
+            applyStyle(msg.style || {});
+          } else if (msg.type === "state") {
+            applyState(msg.state || {});
+          } else if ("primary" in msg || "visible" in msg) {
+            applyState(msg);
+          }
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        if (activeWs === ws) {
+          activeWs = null;
+          clearTimers();
+          scheduleReconnect();
+        }
+      };
+      ws.onerror = () => {
+        try { ws.close(); } catch (_) {}
+      };
+    }
+
+    window.addEventListener("beforeunload", () => {
+      clearTimers();
+      if (activeWs) {
+        const w = activeWs;
+        activeWs = null;
+        try { w.close(); } catch (_) {}
+      }
+    });
+    connect();
+  </script>
+</body>
+</html>
