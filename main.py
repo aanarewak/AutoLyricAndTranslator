@@ -17,7 +17,14 @@ if sys.stderr is None:
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-    DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "EventBroadcastStudio"
+    _local_base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    DATA_DIR = _local_base / "AutoLyricTranslate"
+    _old_data_dir = _local_base / "EventBroadcastStudio"
+    if _old_data_dir.exists() and not DATA_DIR.exists():
+        try:
+            _old_data_dir.rename(DATA_DIR)
+        except OSError:
+            DATA_DIR = _old_data_dir
 else:
     RESOURCE_DIR = Path(__file__).resolve().parent
     DATA_DIR = RESOURCE_DIR
@@ -37,7 +44,7 @@ os.environ.setdefault("TMP", str(TMP_DIR))
 tempfile.tempdir = str(TMP_DIR)
 
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -746,7 +753,7 @@ def _make_card(title: str = "") -> tuple[QFrame, QVBoxLayout]:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Event Broadcast Studio — Live Music & Live Terjemahan")
+        self.setWindowTitle("AutoLyric & Translate — Live Lyrics & Live Translation")
         self.resize(1240, 830)
         self.setMinimumSize(980, 680)
 
@@ -1491,7 +1498,7 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         head = QVBoxLayout()
         head.setSpacing(8)
-        t = QLabel("Event Broadcast Studio")
+        t = QLabel("AutoLyric & Translate")
         t.setObjectName("heroTitle")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub = QLabel("Pilih mode kerja yang ingin dijalankan — keduanya terpisah rapi & siap jalan full offline.")
@@ -3061,7 +3068,15 @@ class MainWindow(QMainWindow):
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("aanarewak.AutoLyricTranslate.App")
+        except Exception:
+            pass
     app = QApplication(sys.argv)
+    _ico_path = RESOURCE_DIR / "assets" / "icon.ico"
+    if _ico_path.exists():
+        app.setWindowIcon(QIcon(str(_ico_path)))
     app.setStyle("Fusion")
     app.setStyleSheet(BROADCAST_QSS)
     win = MainWindow()

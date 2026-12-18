@@ -1,17 +1,24 @@
 #ifndef AppName
-  #define AppName "EventBroadcastStudio"
+  #define AppName "AutoLyricTranslate"
+#endif
+#ifndef DisplayName
+  #define DisplayName "AutoLyric & Translate"
+#endif
+#ifndef FolderName
+  #define FolderName "AutoLyric Translate"
 #endif
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif
 
 [Setup]
-AppId={{8F3B2A1C-4E5D-4F6A-9B0C-1D2E3F4A5B6C}
-AppName=Event Broadcast Studio
+AppId={{4C7E91A2-8B35-4D12-9F60-2E5A8D1C7B34}
+AppName={#DisplayName}
 AppVersion={#AppVersion}
-AppPublisher=Event Broadcast Studio
-DefaultDirName={autopf}\Event Broadcast Studio
-DefaultGroupName=Event Broadcast Studio
+AppPublisher=aanarewak
+DefaultDirName={autopf}\{#FolderName}
+DefaultGroupName={#DisplayName}
+UsePreviousAppDir=no
 OutputDir=installer_out
 OutputBaseFilename={#AppName}-Setup-v{#AppVersion}
 Compression=lzma2/fast
@@ -21,10 +28,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 CloseApplications=yes
-UninstallDisplayIcon={app}\{#AppName}.exe
-#ifdef AppIcon
 SetupIconFile={#AppIcon}
-#endif
+UninstallDisplayIcon={app}\{#AppName}.exe
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -37,13 +42,14 @@ Name: "fwrule"; Description: "Izinkan port TCP 8765 di Windows Firewall (Overlay
 Source: "dist\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Event Broadcast Studio"; Filename: "{app}\{#AppName}.exe"
-Name: "{autodesktop}\Event Broadcast Studio"; Filename: "{app}\{#AppName}.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#DisplayName}"; Filename: "{app}\{#AppName}.exe"
+Name: "{autodesktop}\{#DisplayName}"; Filename: "{app}\{#AppName}.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Event Broadcast Studio WS (8765)"""; Flags: runhidden waituntilterminated; Tasks: fwrule
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Event Broadcast Studio WS (8765)"" dir=in action=allow protocol=TCP localport=8765 profile=any"; Flags: runhidden waituntilterminated; Tasks: fwrule
-Filename: "{app}\{#AppName}.exe"; Description: "{cm:LaunchProgram,Event Broadcast Studio}"; Flags: nowait postinstall skipifsilent
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate WS (8765)"""; Flags: runhidden waituntilterminated; Tasks: fwrule
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""AutoLyric Translate WS (8765)"" dir=in action=allow protocol=TCP localport=8765 profile=any"; Flags: runhidden waituntilterminated; Tasks: fwrule
+Filename: "{app}\{#AppName}.exe"; Description: "{cm:LaunchProgram,{#DisplayName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Event Broadcast Studio WS (8765)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate WS (8765)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"
