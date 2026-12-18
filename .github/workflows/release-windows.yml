@@ -1,0 +1,39 @@
+﻿name: Build & Release Windows
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install deps
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip wheel pyinstaller
+          pip install -r requirements.txt
+      - name: Build EXE & Installer
+        shell: pwsh
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart("v")
+          pyinstaller --noconfirm --clean --onedir --noconsole --name AutoLyricTranslate --icon assets\icon.ico --add-data "web;web" --add-data "assets;assets" --hidden-import version --hidden-import updater main.py
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppName=AutoLyricTranslate" "/DDisplayName=AutoLyric & Translate" "/DFolderName=AutoLyric Translate" "/DAppVersion=$ver" "/DAppIcon=$(Resolve-Path assets\icon.ico)" installer.iss
+          $exe = "installer_out\AutoLyricTranslate-Setup-v$ver.exe"
+          $h = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$h  $(Split-Path -Leaf $exe)" | Set-Content installer_out\SHA256SUMS.txt -Encoding ASCII
+      - name: Upload Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart("v")
+          gh release create $env:GITHUB_REF_NAME "installer_out\AutoLyricTranslate-Setup-v$ver.exe" "installer_out\SHA256SUMS.txt" --title "AutoLyric & Translate $env:GITHUB_REF_NAME" --generate-notes
