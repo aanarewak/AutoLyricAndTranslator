@@ -838,7 +838,7 @@ class MainWindow(QMainWindow):
         self._settings_save_timer.timeout.connect(self.settings.save)
 
         self._offline_timer = QTimer(self)
-        self._offline_timer.setInterval(100)
+        self._offline_timer.setInterval(200)
         self._offline_timer.timeout.connect(self._offline_tick)
         self._offline_timer.start()
 
@@ -1152,12 +1152,19 @@ class MainWindow(QMainWindow):
         else:
             kind = "SYNC" if synced else "TXT / Manual Cue"
         self.lbl_song_active.setText(f"{artist} — {title}  [{kind}]".strip(" —"))
-        self.lst_lyrics.clear()
-        for ln in lines:
-            ds = int(round(max(0.0, float(ln["time"])) * 10))
-            m, rem = divmod(ds, 600)
-            s, d = divmod(rem, 10)
-            self.lst_lyrics.addItem(f"[{m:02d}:{s:02d}.{d}]  {ln['text']}")
+        self.lst_lyrics.setUpdatesEnabled(False)
+        try:
+            self.lst_lyrics.clear()
+            items = []
+            for ln in lines:
+                ds = int(round(max(0.0, float(ln["time"])) * 10))
+                m, rem = divmod(ds, 600)
+                s, d = divmod(rem, 10)
+                items.append(f"[{m:02d}:{s:02d}.{d}]  {ln['text']}")
+            if items:
+                self.lst_lyrics.addItems(items)
+        finally:
+            self.lst_lyrics.setUpdatesEnabled(True)
 
     def _update_clock_label(self):
         if not self._offline_clock_active or not self._offline_lines:
@@ -1168,7 +1175,9 @@ class MainWindow(QMainWindow):
             return
         total = float(self._offline_lines[-1]["time"])
         state_mark = "⏸ " if self._music_paused else "▶ "
-        self.lbl_clock.setText(f"{state_mark}{_format_clock(self._offline_pos_sec)} / {_format_clock(total)}")
+        _ct = f"{state_mark}{_format_clock(self._offline_pos_sec)} / {_format_clock(total)}"
+        if self.lbl_clock.text() != _ct:
+            self.lbl_clock.setText(_ct)
 
     def _emit_offline_line(self, idx: int):
         if not self._offline_lines or idx < 0 or idx >= len(self._offline_lines):

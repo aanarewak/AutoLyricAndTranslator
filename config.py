@@ -2,11 +2,22 @@ from dataclasses import dataclass, field
 import json
 import math
 import os
+import sys
 from pathlib import Path
 import tempfile
 import threading
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    _lb = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    BASE_DIR = _lb / "AutoLyricTranslate"
+    _od = _lb / "EventBroadcastStudio"
+    if _od.exists() and not BASE_DIR.exists():
+        try:
+            _od.rename(BASE_DIR)
+        except OSError:
+            BASE_DIR = _od
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 STYLE_FILE = BASE_DIR / "style_config.json"
 SETTINGS_FILE = BASE_DIR / "app_settings.json"
 LYRICS_LIBRARY_DIR = BASE_DIR / "lyrics_library"

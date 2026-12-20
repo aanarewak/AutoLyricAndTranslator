@@ -1,4 +1,4 @@
-﻿APP_NAME = "AutoLyricTranslate"
+APP_NAME = "AutoLyricTranslate"
 APP_DISPLAY_NAME = "AutoLyric & Translate"
 APP_FOLDER_NAME = "AutoLyric Translate"
 APP_VERSION = "1.0.2"

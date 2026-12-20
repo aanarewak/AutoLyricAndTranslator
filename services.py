@@ -1156,8 +1156,12 @@ class LyricsLibrary:
     """Cache & pustaka lirik lokal (.lrc / .txt / .json) agar lagu lokal/Jawa bisa recall offline."""
 
     @classmethod
-    def _ensure_dir(cls):
-        LYRICS_LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    def _ensure_dir(cls) -> bool:
+        try:
+            LYRICS_LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+            return True
+        except OSError:
+            return False
 
     @classmethod
     def save_song(cls, title: str, artist: str, lines: list[dict], is_synced: bool):
@@ -1167,7 +1171,8 @@ class LyricsLibrary:
         if not t_clean or t_clean.lower() in ("lagu manual", "lagu lokal", "untitled", "manual"):
             return
         a_clean = _safe_filename(artist)
-        cls._ensure_dir()
+        if not cls._ensure_dir():
+            return
         base = f"{a_clean} - {t_clean}" if a_clean else t_clean
         lrc_path = LYRICS_LIBRARY_DIR / f"{base}.lrc"
         txt_path = LYRICS_LIBRARY_DIR / f"{base}.txt"
@@ -1187,7 +1192,8 @@ class LyricsLibrary:
 
     @classmethod
     def _iter_entries(cls) -> list[dict]:
-        cls._ensure_dir()
+        if not cls._ensure_dir():
+            return []
         entries = []
         seen_stem = set()
         ext_prio = {".lrc": 0, ".json": 1, ".txt": 2}
@@ -2716,6 +2722,9 @@ class PlaybackSongWorker:
                 self.on_log(f"[{src_label}] Siap: {len(lines)} baris sinkron.")
             else:
                 self.on_log(f"[{src_label}] Lirik teks biasa dimuat ({len(lines)} baris). Gunakan 'Baris Berikut ►' untuk cue.")
+        except Exception as exc:
+            self._last_missing_song = ""
+            self.on_log(f"[Error] Gagal memuat lirik: {type(exc).__name__}: {exc}")
         finally:
             self._rec_in_flight = False
 

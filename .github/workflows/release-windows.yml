@@ -1,39 +1,134 @@
-﻿name: Build & Release Windows
+name: Build & Release Windows
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: "requirements.txt"
       - name: Install deps
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip wheel pyinstaller
-          pip install -r requirements.txt
-      - name: Build EXE & Installer
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip wheel pyinstaller certifi
+          python -m pip install -r requirements.txt
+      - name: Build EXE (Slim) & Installer
         shell: pwsh
         run: |
-          $ver = $env:GITHUB_REF_NAME.TrimStart("v")
-          pyinstaller --noconfirm --clean --onedir --noconsole --name AutoLyricTranslate --icon assets\icon.ico --add-data "web;web" --add-data "assets;assets" --hidden-import version --hidden-import updater main.py
-          choco install innosetup -y --no-progress
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppName=AutoLyricTranslate" "/DDisplayName=AutoLyric & Translate" "/DFolderName=AutoLyric Translate" "/DAppVersion=$ver" "/DAppIcon=$(Resolve-Path assets\icon.ico)" installer.iss
+          $ErrorActionPreference = "Stop"
+          $ver = if ($env:GITHUB_REF_NAME -match '^[vV]') { $env:GITHUB_REF_NAME.TrimStart('v','V') } else { "1.0.2" }
+          "APP_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          function Has-Mod([string]$m) {
+            $p = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+            python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('$m') else 1)" *> $null
+            $ok = ($LASTEXITCODE -eq 0); $ErrorActionPreference = $p; return $ok
+          }
+          $a = @(
+            "-m","PyInstaller","--noconfirm","--clean","--onedir","--noconsole",
+            "--name","AutoLyricTranslate","--icon","assets\icon.ico","--paths",".",
+            "--add-data","web;web","--add-data","assets;assets",
+            "--hidden-import","version","--hidden-import","updater","--hidden-import","sqlite3",
+            "--hidden-import","uvicorn.logging","--hidden-import","uvicorn.loops","--hidden-import","uvicorn.loops.auto",
+            "--hidden-import","uvicorn.protocols","--hidden-import","uvicorn.protocols.http","--hidden-import","uvicorn.protocols.http.auto",
+            "--hidden-import","uvicorn.protocols.http.h11_impl","--hidden-import","uvicorn.protocols.websockets",
+            "--hidden-import","uvicorn.protocols.websockets.auto","--hidden-import","uvicorn.protocols.websockets.websockets_impl",
+            "--hidden-import","uvicorn.lifespan","--hidden-import","uvicorn.lifespan.on","--hidden-import","uvicorn.lifespan.off",
+            "--hidden-import","anyio._backends._asyncio","--hidden-import","arabic_reshaper","--hidden-import","bidi.algorithm"
+          )
+          foreach ($x in @(
+            "PySide6.QtQml","PySide6.QtQuick","PySide6.QtQuickWidgets","PySide6.QtOpenGL","PySide6.QtOpenGLWidgets",
+            "PySide6.QtPdf","PySide6.QtPdfWidgets","PySide6.QtWebEngineCore","PySide6.QtWebEngineWidgets",
+            "PySide6.QtMultimedia","PySide6.QtMultimediaWidgets","PySide6.Qt3DCore","PySide6.QtDesigner",
+            "PySide6.QtSql","PySide6.QtTest","PySide6.QtPrintSupport","PySide6.QtCharts","PySide6.QtHelp",
+            "PySide6.QtDataVisualization","PySide6.QtSensors","PySide6.QtSerialPort","PySide6.QtBluetooth",
+            "PySide6.QtNfc","PySide6.QtPositioning","PySide6.QtWebChannel","PySide6.QtWebSockets",
+            "PySide6.QtSvgWidgets","PySide6.QtUiTools","tkinter","unittest","pydoc","matplotlib","IPython","pytest"
+          )) { $a += @("--exclude-module", $x) }
+          foreach ($p in @("arabic_reshaper","bidi","cyndilib","sounddevice","ctranslate2","shazamio","shazamio_core","websockets","wsproto")) {
+            if (Has-Mod $p) { $a += @("--collect-all", $p) }
+          }
+          foreach ($p in @("faster_whisper","certifi")) {
+            if (Has-Mod $p) { $a += @("--collect-data", $p) }
+          }
+          foreach ($p in @("pyaudiowpatch","httpx","aiohttp","deep_translator","onnxruntime","charset_normalizer")) {
+            if (Has-Mod $p) { $a += @("--hidden-import", $p) }
+          }
+          $a += "main.py"
+          python @a
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller gagal" }
+
+          # Pangkas file tak terpakai di _internal (hemat ~100+ MB)
+          $inDir = "dist\AutoLyricTranslate\_internal"
+          $drop = @(
+            "$inDir\PySide6\opengl32sw.dll", "$inDir\PySide6\translations",
+            "$inDir\PySide6\Qt6Quick*.dll", "$inDir\PySide6\Qt6Qml*.dll", "$inDir\PySide6\Qt6OpenGL*.dll",
+            "$inDir\PySide6\Qt6Pdf*.dll", "$inDir\PySide6\Qt6Designer*.dll", "$inDir\PySide6\Qt6VirtualKeyboard*.dll",
+            "$inDir\PySide6\Qt6ShaderTools*.dll", "$inDir\PIL\_avif*.pyd"
+          )
+          foreach ($g in $drop) { Get-Item $g -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force }
+
+          # Hapus DirectShow & UWP NDI DLL hanya jika Processing.NDI.Lib.x64.dll tetap bisa diload
+          $ndiDir = "$inDir\cyndilib\wrapper\bin"
+          $ndiMain = (Resolve-Path "$ndiDir\Processing.NDI.Lib.x64.dll" -ErrorAction SilentlyContinue)
+          if ($ndiMain) {
+            $tmpNdi = Join-Path $env:TEMP "ndi_unused"
+            New-Item -ItemType Directory -Force $tmpNdi | Out-Null
+            foreach ($f in @("Processing.NDI.Lib.DirectShow.x64.dll","Processing.NDI.Lib.UWP.x64.dll")) {
+              $fp = Join-Path $ndiDir $f
+              if (Test-Path $fp) { Move-Item $fp $tmpNdi -Force }
+            }
+            $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+            python -c "import ctypes,os,sys; os.add_dll_directory(r'$($ndiMain.Path | Split-Path)'); ctypes.WinDLL(r'$($ndiMain.Path)')"
+            $ndiOk = ($LASTEXITCODE -eq 0); $ErrorActionPreference = $prev
+            if (-not $ndiOk) {
+              Get-ChildItem $tmpNdi | Move-Item -Destination $ndiDir -Force
+              Write-Host "[INFO] DirectShow/UWP NDI DLL dikembalikan."
+            } else {
+              Write-Host "[OK] DirectShow & UWP NDI DLL dihapus (~61.5 MB)."
+            }
+          }
+
+          $totMb = [math]::Round(((Get-ChildItem "dist\AutoLyricTranslate" -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+          Write-Host "Ukuran folder aplikasi: $totMb MB"
+
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe","${env:ProgramFiles}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe","${env:ProgramFiles}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (Test-Path "installer_out") { Remove-Item -Recurse -Force "installer_out" }
+          & $iscc "/DAppName=AutoLyricTranslate" "/DDisplayName=AutoLyric & Translate" "/DFolderName=AutoLyric Translate" "/DAppVersion=$ver" "/DAppIcon=$((Resolve-Path 'assets\icon.ico').Path)" "installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup gagal" }
           $exe = "installer_out\AutoLyricTranslate-Setup-v$ver.exe"
+          $instMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          Write-Host "Ukuran installer EXE: $instMb MB"
           $h = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$h  $(Split-Path -Leaf $exe)" | Set-Content installer_out\SHA256SUMS.txt -Encoding ASCII
-      - name: Upload Release
+          [IO.File]::WriteAllText((Join-Path (Get-Location).Path "installer_out\SHA256SUMS.txt"), "$h  $(Split-Path -Leaf $exe)`n", (New-Object Text.UTF8Encoding($false)))
+      - name: Upload Release (timpa tag yang sama)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          $ver = $env:GITHUB_REF_NAME.TrimStart("v")
-          gh release create $env:GITHUB_REF_NAME "installer_out\AutoLyricTranslate-Setup-v$ver.exe" "installer_out\SHA256SUMS.txt" --title "AutoLyric & Translate $env:GITHUB_REF_NAME" --generate-notes
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME; $ver = $env:APP_VER
+          $exe = "installer_out\AutoLyricTranslate-Setup-v$ver.exe"; $sum = "installer_out\SHA256SUMS.txt"
+          $p = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+          gh release view $tag --repo $env:REPO *> $null; $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $p
+          if ($exists) { gh release upload $tag $exe $sum --repo $env:REPO --clobber }
+          else { gh release create $tag $exe $sum --repo $env:REPO --title "AutoLyric & Translate $tag" --generate-notes }
