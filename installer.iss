@@ -43,7 +43,9 @@ Source: "dist\{#AppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 
 [Icons]
 Name: "{autoprograms}\{#DisplayName}"; Filename: "{app}\{#AppName}.exe"
-Name: "{autodesktop}\{#DisplayName}"; Filename: "{app}\{#AppName}.exe"; Tasks: desktopicon
+Name: "{autodesktop}\{#DisplayName}"; Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""AutoLyric Translate HTTP (80)"" dir=in action=allow protocol=TCP localport=80 profile=any"; Flags: runhidden waituntilterminated; Tasks: fwrule
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""AutoLyric Translate mDNS (5353)"" dir=in action=allow protocol=UDP localport=5353 profile=any"; Flags: runhidden waituntilterminated; Tasks: fwrule
+Filename: "{app}\{#AppName}.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Event Broadcast Studio WS (8765)"""; Flags: runhidden waituntilterminated; Tasks: fwrule
@@ -52,4 +54,6 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""A
 Filename: "{app}\{#AppName}.exe"; Description: "Jalankan AutoLyric && Translate"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate HTTP (80)"""; Flags: runhidden waituntilterminated; RunOnceId: "RmHttp80"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate mDNS (5353)"""; Flags: runhidden waituntilterminated; RunOnceId: "RmMdns5353"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""AutoLyric Translate WS (8765)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveFirewallRule"

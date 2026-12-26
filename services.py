@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import re
 import sqlite3
+from providers import cooldown_remaining, recognize_race, search_lyrics_race
 import tempfile
 import threading
 import time
@@ -2582,11 +2583,24 @@ class PlaybackSongWorker:
             self._last_missing_song = ""
             self._pending_resync_offset = None
 
+    def _emit_gap_locked(self, snap: dict):
+        gm = str(snap.get("lyric_gap_mode", "dots"))
+        badge = f"{self._title} — {self._artist}".strip(" —")
+        if gm == "blank":
+            self.on_display({"visible": False, "mode": snap["mode"], "primary": "", "secondary": "", "badge": ""})
+        elif gm == "badge_only":
+            self.on_display({"visible": True, "mode": snap["mode"], "display_mode": DISP_ORIG_ONLY, "primary": "", "secondary": "", "badge": badge, "is_rtl_primary": False, "is_rtl_secondary": False})
+        else:
+            self.on_display({"visible": True, "mode": snap["mode"], "display_mode": DISP_ORIG_ONLY, "primary": "♪  •  •  •", "secondary": "", "badge": badge, "is_rtl_primary": False, "is_rtl_secondary": False})
+
     def _emit_line_locked(self, idx: int):
         if not self._lines or idx < 0 or idx >= len(self._lines):
             return
         snap = self.settings.snapshot()
         curr = self._lines[idx]["text"]
+        if not curr.strip():
+            self._emit_gap_locked(snap)
+            return
         show_next = bool(snap.get("show_next_line", True))
         nxt = self._lines[idx + 1]["text"] if (show_next and (idx + 1) < len(self._lines)) else ""
         self._last_line_idx = idx
@@ -2606,9 +2620,12 @@ class PlaybackSongWorker:
     async def _async_recognize(self, wav_path: str):
         shazam = Shazam()
         try:
-            return await shazam.recognize(wav_path)
+            return await asyncio.wait_for(shazam.recognize(wav_path), timeout=5.8)
         finally:
-            await _close_shazam_client(shazam)
+            try:
+                await asyncio.wait_for(_close_shazam_client(shazam), timeout=1.5)
+            except Exception:
+                pass
 
     def _try_recognize(self):
         try:
@@ -2619,109 +2636,98 @@ class PlaybackSongWorker:
                 gen = self._gen
                 if self._manual_mode:
                     return
-
-            samples, t_start, _ = self.audio.get_last_seconds(12.0)
-            if len(samples) < int(8.0 * TARGET_SR):
+            clip_sec = 6.5 if self._miss_streak == 0 else 10.0
+            min_sec = 4.5 if self._miss_streak == 0 else 7.0
+            samples, t_start, _ = self.audio.get_last_seconds(clip_sec)
+            if len(samples) < int(min_sec * TARGET_SR):
                 return
             wav_data = wav_bytes_from_float32(samples)
-            tmp_path = None
-            try:
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-                    tf.write(wav_data)
-                    tmp_path = tf.name
-                res = asyncio.run(self._async_recognize(tmp_path))
-            except Exception as exc:
-                self._miss_streak += 1
-                self.on_log(f"[Shazam] Gagal/limit: {exc}")
-                return
-            finally:
-                if tmp_path and os.path.exists(tmp_path):
-                    try:
-                        os.unlink(tmp_path)
-                    except Exception:
-                        pass
-
+            def _run_shazam():
+                tp = None
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                        tf.write(wav_data); tp = tf.name
+                    res = asyncio.run(self._async_recognize(tp))
+                    ms, tr = (res.get("matches") or []), (res.get("track") or {})
+                    if not ms or not tr:
+                        return ("nomatch", None)
+                    title = (tr.get("title") or "").strip()
+                    artist = (tr.get("subtitle") or "").strip()
+                    if not title:
+                        return ("nomatch", None)
+                    return ("ok", (title, artist, float(ms[0].get("offset", 0.0)), "Shazam"))
+                except Exception as exc:
+                    msg = str(exc).lower()
+                    if any(k in msg for k in ("429", "403", "too many", "rate", "forbidden")):
+                        return ("rate", None)
+                    return ("error", None)
+                finally:
+                    if tp and os.path.exists(tp):
+                        try:
+                            os.unlink(tp)
+                        except OSError:
+                            pass
+            hit = recognize_race(wav_data, _run_shazam, cur_snap, on_log=self.on_log)
             cur_snap = self.settings.snapshot()
             if cur_snap["mode"] != MODE_PLAYBACK or cur_snap.get("offline_mode", False):
                 return
-
-            matches = res.get("matches") or []
-            track = res.get("track") or {}
-            if not matches or not track:
+            if not hit:
                 self._miss_streak += 1
                 if self._miss_streak in (1, 4):
-                    self.on_log(
-                        "[Shazam] Audio belum cocok (wajar jika live cover/koplo/aransemen ulang). Gunakan Cari/Tempel Lirik."
-                    )
+                    self.on_log("[Deteksi] Audio belum cocok (wajar jika live/remix). Gunakan Cari/Tempel Lirik.")
                 return
-
             self._miss_streak = 0
-            title = (track.get("title") or "").strip()
-            artist = (track.get("subtitle") or "").strip()
-            offset = float(matches[0].get("offset", 0.0))
-
+            title, artist, offset, eng = hit
             with self._lock:
                 if self._manual_mode or self._gen != gen:
                     return
-                same_song = (title.lower() == self._title.lower() and artist.lower() == self._artist.lower())
-                if same_song:
-                    est_pos = self._match_offset + (t_start - self._anchor_mono)
-                    jump = abs(offset - est_pos)
-                    if jump > 12.0:
+                if title.lower() == self._title.lower() and artist.lower() == self._artist.lower():
+                    est = self._match_offset + (t_start - self._anchor_mono)
+                    if abs(offset - est) > 12.0:
                         if self._pending_resync_offset is not None and abs(offset - self._pending_resync_offset) < 6.0:
-                            self._match_offset = offset
-                            self._anchor_mono = t_start
-                            self._pending_resync_offset = None
-                            self.on_log(f"[Shazam] Re-sync seek: {artist} - {title} (offset {offset:.2f}s)")
+                            self._match_offset, self._anchor_mono, self._pending_resync_offset = offset, t_start, None
+                            self.on_log(f"[{eng}] Re-sync: {artist} - {title} ({offset:.1f}s)")
                         else:
                             self._pending_resync_offset = offset
-                            self.on_log(f"[Shazam] Mengabaikan lonjakan chorus {jump:.1f}s (menunggu konfirmasi).")
-                    else:
-                        self._pending_resync_offset = None
-                        self._match_offset = offset
-                        self._anchor_mono = t_start
-                        self.on_log(f"[Shazam] Re-sync: {artist} - {title} (offset {offset:.2f}s)")
                     return
-
             song_sig = f"{artist.lower()}|{title.lower()}"
             if song_sig == self._last_missing_song:
                 return
-
-            self.on_log(f"[Shazam] Terdeteksi: {artist} - {title}. Mencari lirik (Lokal + SQLite DB + LRCLIB)...")
+            self.on_log(f"[{eng}] Terdeteksi: {artist} - {title}. Mencari lirik (Lokal + DB + Paralel)...")
             offline_now = bool(self.settings.snapshot().get("offline_mode", False))
-            lines, is_synced, src_label = LRCLIBClient.get_lyrics_smart(
-                title, artist, offline_only=offline_now
+            def _loc(t, a):
+                h = LyricsLibrary.find_local(t, a)
+                if h:
+                    return h[0], h[1], "Lokal"
+                db = LocalLRCLIBDatabase.find_local(t, a)
+                if db:
+                    return db[0], db[1], "LRCLIB DB"
+                return None
+            def _lrc(t, a):
+                return LRCLIBClient.get_lyrics_smart(t, a, offline_only=False)
+            lines, is_synced, src_label = search_lyrics_race(
+                title, artist, _loc, _lrc, parse_lrc, parse_manual_lyrics,
+                offline_only=offline_now, on_log=self.on_log,
             )
             if not lines:
                 self._last_missing_song = song_sig
-                self.on_log(
-                    f"[LRCLIB] Lirik tidak ditemukan untuk {artist} - {title}. "
-                    f"Tempel sekali lewat 'Tempel Lirik' agar otomatis tersimpan di lyrics_library."
-                )
+                self.on_log(f"[Lirik] Tidak ditemukan untuk {artist} - {title}.")
                 return
-
+            if src_label not in ("Lokal", "LRCLIB DB", "LRCLIB", "LRCLIB (TXT)"):
+                threading.Thread(target=LyricsLibrary.save_song, args=(title, artist, lines, is_synced), daemon=True).start()
             cur_snap = self.settings.snapshot()
             if cur_snap["mode"] != MODE_PLAYBACK or cur_snap.get("offline_mode", False):
                 return
-
             self._last_missing_song = ""
             with self._lock:
                 if self._manual_mode or self._gen != gen:
                     return
-                self._title = title
-                self._artist = artist
-                self._lines = lines
-                self._is_synced = is_synced
-                self._match_offset = offset
-                self._anchor_mono = t_start
-                self._last_line_idx = -1
-                self._pending_resync_offset = None
-                self._manual_mode = False
+                self._title, self._artist, self._lines = title, artist, lines
+                self._is_synced, self._match_offset, self._anchor_mono = is_synced, offset, t_start
+                self._last_line_idx, self._pending_resync_offset, self._manual_mode = -1, None, False
             self.on_song_loaded(title, artist, lines)
-            if is_synced:
-                self.on_log(f"[{src_label}] Siap: {len(lines)} baris sinkron.")
-            else:
-                self.on_log(f"[{src_label}] Lirik teks biasa dimuat ({len(lines)} baris). Gunakan 'Baris Berikut ►' untuk cue.")
+            kind = f"{len(lines)} baris sinkron (auto-play)" if is_synced else f"{len(lines)} baris polos (manual cue)"
+            self.on_log(f"[{src_label}] Siap: {kind}.")
         except Exception as exc:
             self._last_missing_song = ""
             self.on_log(f"[Error] Gagal memuat lirik: {type(exc).__name__}: {exc}")
@@ -2745,10 +2751,18 @@ class PlaybackSongWorker:
                 has_song = bool(self._lines)
                 if has_song:
                     interval = 28.0
+                elif self._miss_streak <= 1:
+                    interval = 6.5
                 else:
-                    interval = min(24.0, 13.0 + self._miss_streak * 2.5)
-                if (now - self._last_rec_attempt) >= interval and self.audio.current_db >= snap["silence_gate_db"]:
+                    interval = min(22.0, 6.5 + self._miss_streak * 2.5)
+                _engs = ["shazam"]
+                if snap.get("acr_host") and snap.get("acr_access_key") and snap.get("acr_access_secret"):
+                    _engs.append("acrcloud")
+                if snap.get("audd_api_token"):
+                    _engs.append("audd")
+                if cooldown_remaining(_engs) <= 0.0 and (now - self._last_rec_attempt) >= interval and self.audio.current_db >= snap["silence_gate_db"]:
                     self._last_rec_attempt = now
+                    self._rec_started_mono = now
                     self._rec_in_flight = True
                     threading.Thread(target=self._try_recognize, daemon=True).start()
 

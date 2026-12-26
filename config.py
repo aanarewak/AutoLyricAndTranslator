@@ -504,6 +504,14 @@ class AppSettings:
     ndi_width: int = 1920
     ndi_height: int = 1080
     ndi_fps: int = 30
+    local_domain: str = "livecue.local"
+    http_port_80_enabled: bool = True
+    lyric_gap_sec: float = 8.0
+    lyric_gap_mode: str = "dots"
+    acr_host: str = ""
+    acr_access_key: str = ""
+    acr_access_secret: str = ""
+    audd_api_token: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def _apply_kv_locked(self, k: str, v):

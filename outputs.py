@@ -1,3 +1,7 @@
+try:
+    from mdns_server import MDNSResponder
+except Exception:
+    MDNSResponder = None
 import asyncio
 from fractions import Fraction
 import ipaddress
@@ -466,6 +470,11 @@ class WebSocketHub:
     ):
         self.host = host
         self.port = port
+        self.domain = "livecue.local"
+        self.enable_port_80 = True
+        self._ports: list[int] = []
+        self.active_port = port
+        self._mdns = None
         self.on_log = on_log
         self._lock = threading.Lock()
         self._clients: set[WebSocket] = set()
@@ -493,9 +502,28 @@ class WebSocketHub:
         overlay_path = _res_dir / "web" / "overlay.html"
         app = FastAPI()
 
+        def _serve_ov(ch: str):
+            if not overlay_path.exists():
+                return HTMLResponse("<h1>overlay.html tidak ditemukan</h1>", status_code=404)
+            html = overlay_path.read_text(encoding="utf-8")
+            tag = f"<script>window.__OVERLAY_CHANNEL__='{ch}';</script>"
+            html = html.replace("</head>", tag + "</head>", 1) if "</head>" in html else (tag + html)
+            return HTMLResponse(html, headers=_NO_CACHE_HEADERS)
+
+        @app.get("/lirik")
+        @app.get("/lyrics")
+        async def overlay_lirik(): return _serve_ov("lirik")
+
+        @app.get("/transcribe")
+        @app.get("/translate")
+        async def overlay_trans(): return _serve_ov("transcribe")
+
         @app.get("/")
         @app.get("/overlay")
         async def overlay_page():
+            return _serve_ov("auto")
+
+        async def _unused_ov():
             if overlay_path.exists():
                 return HTMLResponse(
                     overlay_path.read_text(encoding="utf-8"),
@@ -506,7 +534,7 @@ class WebSocketHub:
         @app.get("/state")
         async def state_json():
             with self._lock:
-                return JSONResponse(dict(self._latest_state), headers=_NO_CACHE_HEADERS)
+                return JSONResponse(self._tag_channel(dict(self._latest_state)), headers=_NO_CACHE_HEADERS)
 
         @app.get("/style")
         async def style_json():
@@ -523,7 +551,7 @@ class WebSocketHub:
                     with self._lock:
                         sync_msg = {
                             "type": "sync",
-                            "state": dict(self._latest_state),
+                            "state": self._tag_channel(dict(self._latest_state)),
                             "style": dict(self._latest_style),
                         }
                     await asyncio.wait_for(
@@ -543,16 +571,20 @@ class WebSocketHub:
         self.app = app
 
     def get_overlay_url(self, host: str | None = None) -> str:
-        use_host = (host or "").strip()
-        if not use_host or use_host in ("0.0.0.0", "::"):
-            use_host = get_lan_ip() if self.host in ("0.0.0.0", "", "::") else self.host
-        return f"http://{use_host}:{self.port}/overlay"
+        use_host = (host or '').strip()
+        p = self.active_port or self.port
+        sfx = '' if p == 80 else f':{p}'
+        if not use_host or use_host in ('0.0.0.0', '::'):
+            return f'http://{self.domain}{sfx}/overlay' if (self._mdns and self._mdns.active) else f'http://{get_lan_ip()}{sfx}/overlay'
+        return f'http://{use_host}{sfx}/overlay'
 
     def get_overlay_urls(self) -> list[str]:
-        if self.host not in ("0.0.0.0", "", "::"):
-            return [f"http://{self.host}:{self.port}/overlay"]
-        ips = get_lan_ips() or ["127.0.0.1"]
-        return [f"http://{ip}:{self.port}/overlay" for ip in ips]
+        p = self.active_port or self.port
+        sfx = '' if p == 80 else f':{p}'
+        out = [f'http://{self.domain}{sfx}/overlay', f'http://{self.domain}{sfx}/lirik', f'http://{self.domain}{sfx}/transcribe']
+        for ip in (get_lan_ips() or ['127.0.0.1']):
+            out.append(f'http://{ip}{sfx}/overlay')
+        return out
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -565,23 +597,55 @@ class WebSocketHub:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._loop = loop
-        self._send_lock = asyncio.Lock()
-        config = uvicorn.Config(self.app, host=self.host, port=self.port, log_level="warning", log_config=None)
-        server = uvicorn.Server(config)
-        self._server = server
-        if self._stop_requested:
-            server.should_exit = True
+        self._send_lock = None
+        socks, ports = [], []
+        want = ([80, self.port] if (self.enable_port_80 and self.port != 80) else [self.port])
+        for prt in want:
+            sk = None
+            try:
+                sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                    sk.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sk.bind((self.host or '0.0.0.0', prt))
+                sk.listen(128)
+                sk.setblocking(False)
+                socks.append(sk); ports.append(prt)
+            except OSError as exc:
+                if sk: sk.close()
+                if self.on_log and prt == 80:
+                    self.on_log(f'[WS] Port 80 dipakai ({exc}) - memakai :{self.port}.')
+        if not socks:
+            if self.on_log: self.on_log('[WS] Gagal bind port overlay!')
+            return
+        self._ports = ports; self.active_port = ports[0]
+        if MDNSResponder is not None and not self._stop_requested:
+            self._mdns = MDNSResponder(self.domain, on_log=self.on_log)
+            self._mdns.start()
+        sfx = '' if self.active_port == 80 else f':{self.active_port}'
+        if self.on_log:
+            self.on_log(f'[WS] Aktif: http://{self.domain}{sfx}/overlay | /lirik | /transcribe')
+        cfg = uvicorn.Config(self.app, host=self.host, port=self.active_port, log_level='warning', log_config=None)
+        self._server = uvicorn.Server(cfg)
         try:
-            loop.run_until_complete(server.serve())
+            loop.run_until_complete(self._server.serve(sockets=socks))
         except Exception as exc:
-            if self.on_log:
-                self.on_log(f"[WebSocket Server Error] Port {self.port}: {exc}")
+            if self.on_log: self.on_log(f'[WS] Error server: {exc}')
         finally:
-            self._loop = None
-            self._send_lock = None
+            if self._mdns: self._mdns.stop()
+            for sk in socks:
+                try: sk.close()
+                except OSError: pass
             loop.close()
 
+    def _tag_channel(self, st: dict) -> dict:
+        out = dict(st)
+        if "channel" not in out:
+            m = str(out.get("mode") or "").lower()
+            out["channel"] = "transcribe" if "speech" in m else "lirik"
+        return out
+
     def publish(self, state: dict):
+        state = self._tag_channel(state)
         state_copy = dict(state or {})
         with self._lock:
             self._latest_state = state_copy

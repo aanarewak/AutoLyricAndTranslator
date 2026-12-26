@@ -1237,9 +1237,30 @@ class MainWindow(QMainWindow):
             else:
                 break
 
-        if new_idx != self._offline_idx or force_check:
+        snap = self.settings.snapshot()
+        gap_sec = float(snap.get("lyric_gap_sec", 8.0))
+        gap_mode = str(snap.get("lyric_gap_mode", "dots"))
+        in_gap = False
+        if new_idx >= 0:
+            ln_t = float(self._offline_lines[new_idx]["time"])
+            ln_txt = self._offline_lines[new_idx]["text"].strip()
+            nxt_t = float(self._offline_lines[new_idx + 1]["time"]) if new_idx + 1 < len(self._offline_lines) else None
+            in_gap = (not ln_txt) or (nxt_t is not None and (nxt_t - ln_t) >= gap_sec and (eff_t - ln_t) >= min(6.5, max(4.0, (nxt_t - ln_t) * 0.45)))
+        elif self._offline_lines and float(self._offline_lines[0]["time"]) >= gap_sec and eff_t >= 1.0:
+            in_gap = True
+        was_gap = bool(getattr(self, "_offline_in_gap", False))
+        if new_idx != self._offline_idx or in_gap != was_gap or force_check:
             self._offline_idx = new_idx
-            if new_idx >= 0:
+            self._offline_in_gap = in_gap
+            if in_gap:
+                badge = f"{self._offline_artist} - {self._offline_title}".strip(" -")
+                if gap_mode == "blank":
+                    self._publish_state({"visible": False, "mode": MODE_PLAYBACK, "primary": "", "secondary": "", "badge": ""})
+                elif gap_mode == "badge_only":
+                    self._publish_state({"visible": True, "mode": MODE_PLAYBACK, "primary": "", "secondary": "", "badge": badge, "is_rtl_primary": False, "is_rtl_secondary": False})
+                else:
+                    self._publish_state({"visible": True, "mode": MODE_PLAYBACK, "primary": "\u266a  \u2022  \u2022  \u2022", "secondary": "", "badge": badge, "is_rtl_primary": False, "is_rtl_secondary": False})
+            elif new_idx >= 0:
                 self._emit_offline_line(new_idx)
             else:
                 self.lst_lyrics.clearSelection()

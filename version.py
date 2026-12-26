@@ -1,6 +1,6 @@
 APP_NAME = "AutoLyricTranslate"
 APP_DISPLAY_NAME = "AutoLyric & Translate"
 APP_FOLDER_NAME = "AutoLyric Translate"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 GITHUB_REPO = "aanarewak/AutoLyricAndTranslator"
 ASSET_PREFIX = "AutoLyricTranslate-Setup-v"

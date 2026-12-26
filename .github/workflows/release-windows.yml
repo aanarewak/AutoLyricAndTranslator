@@ -29,7 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = if ($env:GITHUB_REF_NAME -match '^[vV]') { $env:GITHUB_REF_NAME.TrimStart('v','V') } else { "1.0.2" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^[vV]') { $env:GITHUB_REF_NAME.TrimStart('v','V') } else { "1.0.3" }
           "APP_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           function Has-Mod([string]$m) {
             $p = $ErrorActionPreference; $ErrorActionPreference = "Continue"
@@ -40,7 +40,7 @@ jobs:
             "-m","PyInstaller","--noconfirm","--clean","--onedir","--noconsole",
             "--name","AutoLyricTranslate","--icon","assets\icon.ico","--paths",".",
             "--add-data","web;web","--add-data","assets;assets",
-            "--hidden-import","version","--hidden-import","updater","--hidden-import","sqlite3",
+            "--hidden-import","version","--hidden-import","updater","--hidden-import","mdns_server","--hidden-import","providers","--hidden-import","sqlite3",
             "--hidden-import","uvicorn.logging","--hidden-import","uvicorn.loops","--hidden-import","uvicorn.loops.auto",
             "--hidden-import","uvicorn.protocols","--hidden-import","uvicorn.protocols.http","--hidden-import","uvicorn.protocols.http.auto",
             "--hidden-import","uvicorn.protocols.http.h11_impl","--hidden-import","uvicorn.protocols.websockets",

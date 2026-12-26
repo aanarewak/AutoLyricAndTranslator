@@ -202,6 +202,7 @@
     }
 
     function applyState(st) {
+  const __altChFilter = new URLSearchParams(location.search).get('channel') || window.__OVERLAY_CHANNEL__ || 'auto'; if (st && st.visible && __altChFilter !== 'auto' && st.channel && st.channel !== __altChFilter) { st = Object.assign({}, st, {visible: false}); }
       currentState = st || { visible: false };
       if (!currentState.visible || (!currentState.primary && !currentState.secondary)) {
         card.classList.remove("visible");
